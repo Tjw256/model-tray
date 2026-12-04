@@ -67,22 +67,68 @@ free; both are estimates from the 70 MiB per 1K. A q8_0 K/V cache at 128K is
 estimated at 28.3 to 28.7 GB, untested, and quantised K/V changes the tokens, so it
 needs its own quality run first.
 
+## Qwen4-35B-A3B profile
+
+`model: "qwen4-35b-a3b"` loads Qwen4-35B-A3B for extraction tests next to Savannah's
+Qwen3.8 profile. The tray default and `savannah-extraction` stay on Qwen3.8. It is
+not measured on the GPU yet: speed, quality and the VRAM floor are still to be checked.
+
+| | |
+|---|---|
+| Files | ggml-org `Qwen4-35B-A3B-Q4_K_M.gguf`, `mmproj-Qwen4-35B-A3B-BF16.gguf` and the MTP head `mtp-Qwen4-35B-A3B-Q4_K_M.gguf`, in `%USERPROFILE%\models\ggml-org\Qwen4-35B-A3B-GGUF` |
+| llama.cpp | b12969 or newer (Qwen4 support, llama.cpp #33626). The profile uses b12977 from `llama-b12977-cuda13.5\llama-server.exe` beside the tray's own build folder; the tray's build is unchanged |
+| Launch | 32768 context, one slot, f16 K/V for target and draft, `draft-mtp` depth 3 with the separate MTP head, Flash Attention, all layers on the GPU, `--load-mode mmap --lazy-mode auto`, the GGUF's embedded template |
+| Host memory | The 13,428 MiB per-layer n-gram table (`per_layer_token_embd.weight`) stays in the memory-mapped file and is read on demand. `HostWeightsMiB` 13,500 lets the residency check accept it and nothing more |
+| Free VRAM needed | 26,000 MiB (estimate below, plus the 512 MiB headroom) |
+
+The token-embedding override is anchored (`^token_embd[.]weight$`). llama.cpp matches
+override patterns as regular expressions, so the unanchored Qwen3.8 pattern would also
+move the n-gram table onto the GPU, where it does not fit. The same anchored pattern puts the MTP
+head file's own token embeddings on the GPU (`--spec-draft-override-tensor`).
+
+Thinking is set with `chat_template_kwargs.reasoning_effort`: `off`, `low`, `high`
+(the template's default) or `xhigh`. `enable_thinking: false` equals `off`. The template
+rejects `medium`, and `enable_thinking: true` together with `reasoning_effort: "off"`.
+
+### Estimated VRAM at 32K (not measured)
+
+| Part | MiB |
+|---|---:|
+| Weights on the GPU: 40 layers, output and token embeddings, without the n-gram table | 20,901 |
+| MTP head, Q4_K_M | 1,229 |
+| Vision projector, BF16 | 861 |
+| K/V, f16: 10 attention layers x 2 KV heads x 256 dims x (K+V) x 2 bytes = 20 KiB per token | 640 |
+| Sparse-attention indexer keys (upper bound) and MTP draft K/V | 144 |
+| Gated DeltaNet recurrent state, 30 layers | 70 |
+| Compute buffers, CUDA context, vision encoder | 1,600 |
+| Total engine | 25,445 |
+| Plus the tray's headroom | 25,957 |
+
 ## Future models
 
 Add entries to `Profiles` in the private `config.json`, then restart the tray.
-Each entry has `ModelFile`, optional `Projector` and `ChatTemplate`, `ContextTokens`,
-`Slots`, `RequiredFreeMiB` and an `Arguments` string array. Paths should be absolute.
+Each entry has `ModelFile`, optional `Projector`, `DraftModel`, `ChatTemplate` and
+`LlamaServer`, `ContextTokens`, `Slots`, `RequiredFreeMiB`, `HostWeightsMiB` and an
+`Arguments` string array. Paths should be absolute, except that a relative
+`LlamaServer` is resolved next to the folder holding the tray's own llama.cpp build.
 `Arguments` specifies model-specific KV, speculation, placement, batching and template
-options. `ModelProfile.Savannah()` in `Profiles.cs` is the complete extraction preset.
+options. `ModelProfile.Savannah()` and `ModelProfile.Qwen4()` in `Profiles.cs` are
+complete presets.
 
-Model paths, context, slots, binding, authentication and template files are managed
-by the tray and cannot be overridden through `Arguments`. Automatic fitting is
-disabled. External draft models/adapters and model-download/router options are
-rejected because their assets are not yet covered by the fingerprint.
+`LlamaServer` gives a profile its own llama.cpp build, for a model the tray's build
+cannot load. Ownership, stopping and the fingerprint always use the build the
+recorded process was started with. `DraftModel` passes a separate speculative-decoding
+GGUF, such as an MTP head; the file is part of the fingerprint's `input_files`.
+`HostWeightsMiB` is how much of the model may stay in host memory (default 0).
+
+Model paths, context, slots, binding, authentication, template files, draft models
+and extra GGUF shards are managed by the tray and cannot be set through `Arguments`.
+Automatic fitting is disabled. Adapters and model-download/router options are
+rejected because their assets are not covered by the fingerprint.
 
 `RequiredFreeMiB` is a preflight floor, not a measurement of an unknown model.
 Re-measure it for a new model. Profiles never shrink to fit. GPU-only placement
-is checked from startup logs; MTP evidence is required only when MTP is configured.
+is checked from startup logs, allowing `HostWeightsMiB` of host weights; MTP evidence is required only when MTP is configured.
 Missing files, insufficient VRAM, invalid flags and residency failures return 503.
 Insufficient VRAM has the error type `insufficient_vram`, both after the VRAM wait
 runs out and for requests refused at once while VRAM is still short, and `need_mib`,

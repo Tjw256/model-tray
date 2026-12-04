@@ -18,7 +18,7 @@ internal sealed class AppConfig
     // Optional command run after a load whose context differs from the last one; "{context}" is replaced
     // by the allocated token count. Use it to update your clients' context settings.
     public string[]? ClientSyncCommand { get; set; }
-    public Dictionary<string, ModelProfile> Profiles { get; set; } = new() { ["savannah-extraction"] = ModelProfile.Savannah() };
+    public Dictionary<string, ModelProfile> Profiles { get; set; } = new() { ["savannah-extraction"] = ModelProfile.Savannah(), [ModelProfile.Qwen4Name] = ModelProfile.Qwen4() };
 
     static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
     public static string DefaultDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalQwen");
