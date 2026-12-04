@@ -112,7 +112,7 @@ internal static class ProfileTests
             SelfTests.Check("Qwen4 profile: 32K, one slot, projector, MTP head file, f16 KV, MTP3, mmap with lazy n-gram table",
                 Q4("-c") == "32768" && Q4("-np") == "1" && Q4("--mmproj").EndsWith("mmproj-Qwen4-35B-A3B-BF16.gguf") && Q4("--spec-draft-model").EndsWith("mtp-Qwen4-35B-A3B-Q4_K_M.gguf")
                 && Q4("-ctk") == "f16" && Q4("-ctv") == "f16" && Q4("--spec-type") == "draft-mtp" && Q4("--spec-draft-n-max") == "3" && Q4("--load-mode") == "mmap" && Q4("--lazy-mode") == "auto"
-                && Q4("--fit") == "off" && q4.Contains("--jinja") && !q4.Contains("--chat-template-file"));
+                && Q4("--spec-draft-override-tensor") == Q4("--override-tensor") && Q4("--fit") == "off" && q4.Contains("--jinja") && !q4.Contains("--chat-template-file"));
             SelfTests.Check("Qwen4 token_embd override cannot catch the n-gram table (llama.cpp matches it as a regex)",
                 System.Text.RegularExpressions.Regex.IsMatch("token_embd.weight", embdPattern) && !System.Text.RegularExpressions.Regex.IsMatch("per_layer_token_embd.weight", embdPattern));
             var defaults = new AppConfig().Profiles;

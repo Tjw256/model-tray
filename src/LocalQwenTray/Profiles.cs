@@ -51,8 +51,8 @@ internal sealed class ModelProfile
             // Same shape as Savannah's, except: memory-mapped loading, so the 13 GiB n-gram table is read lazily from disk
             // instead of held in RAM; an anchored token_embd override, because the pattern is a regex and an unanchored one
             // also matches per_layer_token_embd.weight and would put that table on the GPU; draft depth 3, which Qwen's
-            // llama.cpp notes recommend for this model.
-            Arguments = ["-ngl", "999", "--load-mode", "mmap", "--lazy-mode", "auto", "-t", "4", "-tb", "4", "-b", "512", "-ub", "512", "-fa", "on", "-ctk", "f16", "-ctv", "f16", "--spec-type", "draft-mtp", "--spec-draft-sampling", "probabilistic", "--no-host", "--spec-draft-n-max", "3", "--spec-draft-ngl", "999", "--spec-draft-threads", "4", "--spec-draft-threads-batch", "4", "--spec-draft-type-k", "f16", "--spec-draft-type-v", "f16", "-lv", "4", "--override-tensor", "^token_embd[.]weight$=CUDA0", "--reasoning-format", "deepseek", "--slots"]
+            // llama.cpp notes recommend for this model. The MTP head file carries its own token embeddings; they go to the GPU too.
+            Arguments = ["-ngl", "999", "--load-mode", "mmap", "--lazy-mode", "auto", "-t", "4", "-tb", "4", "-b", "512", "-ub", "512", "-fa", "on", "-ctk", "f16", "-ctv", "f16", "--spec-type", "draft-mtp", "--spec-draft-sampling", "probabilistic", "--no-host", "--spec-draft-n-max", "3", "--spec-draft-ngl", "999", "--spec-draft-threads", "4", "--spec-draft-threads-batch", "4", "--spec-draft-type-k", "f16", "--spec-draft-type-v", "f16", "-lv", "4", "--override-tensor", "^token_embd[.]weight$=CUDA0", "--spec-draft-override-tensor", "^token_embd[.]weight$=CUDA0", "--reasoning-format", "deepseek", "--slots"]
         };
     }
 

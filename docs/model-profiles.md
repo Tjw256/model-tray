@@ -83,7 +83,8 @@ not measured on the GPU yet: speed, quality and the VRAM floor are still to be c
 
 The token-embedding override is anchored (`^token_embd[.]weight$`). llama.cpp matches
 override patterns as regular expressions, so the unanchored Qwen3.8 pattern would also
-move the n-gram table onto the GPU, where it does not fit.
+move the n-gram table onto the GPU, where it does not fit. The same anchored pattern puts the MTP
+head file's own token embeddings on the GPU (`--spec-draft-override-tensor`).
 
 Thinking is set with `chat_template_kwargs.reasoning_effort`: `off`, `low`, `high`
 (the template's default) or `xhigh`. `enable_thinking: false` equals `off`. The template
