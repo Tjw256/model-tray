@@ -102,6 +102,63 @@ internal static class ProfileTests
             profile.Arguments = ["--host=0.0.0.0"];
             try { profile.Validate("test"); throw new Exception("Managed argument override accepted"); }
             catch (InvalidOperationException) { SelfTests.Check("profile cannot override loopback binding", true); }
+
+            // Qwen4: its own llama.cpp build, an MTP head in a separate GGUF and an n-gram table left in host memory.
+            var qwen4 = ModelProfile.Qwen4();
+            qwen4.Validate(ModelProfile.Qwen4Name);
+            var q4 = qwen4.BuildArguments(ModelProfile.Qwen4Name, "engine.log");
+            string Q4(string flag) => q4[Array.IndexOf(q4, flag) + 1];
+            var embdPattern = Q4("--override-tensor").Split('=')[0];
+            SelfTests.Check("Qwen4 profile: 32K, one slot, projector, MTP head file, f16 KV, MTP3, mmap with lazy n-gram table",
+                Q4("-c") == "32768" && Q4("-np") == "1" && Q4("--mmproj").EndsWith("mmproj-Qwen4-35B-A3B-BF16.gguf") && Q4("--spec-draft-model").EndsWith("mtp-Qwen4-35B-A3B-Q4_K_M.gguf")
+                && Q4("-ctk") == "f16" && Q4("-ctv") == "f16" && Q4("--spec-type") == "draft-mtp" && Q4("--spec-draft-n-max") == "3" && Q4("--load-mode") == "mmap" && Q4("--lazy-mode") == "auto"
+                && Q4("--fit") == "off" && q4.Contains("--jinja") && !q4.Contains("--chat-template-file"));
+            SelfTests.Check("Qwen4 token_embd override cannot catch the n-gram table (llama.cpp matches it as a regex)",
+                System.Text.RegularExpressions.Regex.IsMatch("token_embd.weight", embdPattern) && !System.Text.RegularExpressions.Regex.IsMatch("per_layer_token_embd.weight", embdPattern));
+            var defaults = new AppConfig().Profiles;
+            SelfTests.Check("built-in profiles: Savannah unchanged on Qwen3.8, Qwen4 added", defaults.Count == 2 && defaults["savannah-extraction"].BuildArguments("s", "l").SequenceEqual(ModelProfile.Savannah().BuildArguments("s", "l"))
+                && defaults["savannah-extraction"].LlamaServer is null && defaults["savannah-extraction"].DraftModel is null && defaults["savannah-extraction"].HostWeightsMiB == 0 && defaults.ContainsKey(ModelProfile.Qwen4Name));
+            var trayServer = Path.Combine(dir, "tools", "llama-old", "llama-server.exe");
+            SelfTests.Check("profile runtime: empty = the tray's build, relative = beside the tray's build folder, absolute kept",
+                ModelProfile.Savannah().Server(trayServer) == Path.GetFullPath(trayServer)
+                && qwen4.Server(trayServer) == Path.Combine(dir, "tools", "llama-b12977-cuda13.5", "llama-server.exe")
+                && new ModelProfile { LlamaServer = exe }.Server(trayServer) == Path.GetFullPath(exe));
+            foreach (var (label, broken) in new (string, ModelProfile)[] {
+                ("draft model only through DraftModel", new() { ModelFile = "m.gguf", Arguments = ["-md", "draft.gguf"] }),
+                ("extra GGUF shards rejected", new() { ModelFile = "m.gguf", Arguments = ["--ple=engrams.gguf"] }),
+                ("blank runtime rejected", new() { ModelFile = "m.gguf", LlamaServer = " " }),
+                ("negative host weights rejected", new() { ModelFile = "m.gguf", HostWeightsMiB = -1 }) })
+            {
+                try { broken.Validate("broken"); SelfTests.Check(label, false); }
+                catch (InvalidOperationException) { SelfTests.Check(label, true); }
+            }
+
+            string hostLog = "offloaded 41/41 layers to GPU\nCUDA0 model buffer size = 20901.00 MiB\nCPU_Mapped model buffer size = 13428.00 MiB\nCUDA0 KV buffer size = 640.00 MiB\nllama_context: n_ctx = 32768\nCUDA0 KV buffer size = 64.00 MiB\ncreating MTP draft context against the target model 'x'\nadding speculative implementation 'draft-mtp'";
+            NativeHost.ValidateProfileResidency(hostLog, true, qwen4.HostWeightsMiB);
+            SelfTests.Check("declared host weights (Qwen4 n-gram table) pass the residency check", true);
+            foreach (var (label, log, allowance) in new[] { ("host weights above the declared amount rejected", hostLog.Replace("13428.00", "13600.00"), qwen4.HostWeightsMiB), ("host weights rejected when a profile declares none", hostLog, 0) })
+            {
+                try { NativeHost.ValidateProfileResidency(log, true, allowance); SelfTests.Check(label, false); }
+                catch (InvalidOperationException) { SelfTests.Check(label, true); }
+            }
+
+            // The fingerprint covers the profile's own build and its draft model file.
+            var otherDir = Path.Combine(dir, "other-build");
+            Directory.CreateDirectory(otherDir);
+            var otherExe = Path.Combine(otherDir, "llama-server.exe");
+            await File.WriteAllTextAsync(otherExe, "synthetic newer build");
+            var draft = Path.Combine(dir, "mtp.gguf");
+            await File.WriteAllTextAsync(draft, "synthetic draft one");
+            var own = new ModelProfile { ModelFile = profile.ModelFile, LlamaServer = otherExe, DraftModel = draft, Arguments = ["--spec-type", "draft-mtp"] };
+            var ownConfig = new AppConfig { ApiKey = "profile-test-key", LlamaServer = exe, Profiles = new() { ["own-build"] = own } };
+            var ownHost = new NativeHost(ownConfig, new RecordingCommands(), http, dir) { SelectedProfile = "own-build" };
+            async Task<string> OwnDigest() => JsonSerializer.SerializeToElement(await ownHost.Fingerprint("own-build", default)).GetProperty("sha256").GetString()!;
+            var ownDigest = await OwnDigest();
+            var expected = JsonSerializer.SerializeToElement(await ProfileFingerprint.Read("own-build", own, otherExe, ownHost.LogPath, default)).GetProperty("sha256").GetString();
+            SelfTests.Check("a profile with its own build launches and fingerprints that build", ownHost.Executable == Path.GetFullPath(otherExe) && ownDigest == expected);
+            await File.WriteAllTextAsync(draft, "synthetic draft two");
+            File.SetLastWriteTimeUtc(draft, File.GetLastWriteTimeUtc(draft).AddSeconds(1));
+            SelfTests.Check("draft model change invalidates the fingerprint", ownDigest != await OwnDigest());
         }
         finally { Directory.Delete(dir, true); }
     }

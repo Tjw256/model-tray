@@ -12,16 +12,19 @@ internal sealed class NativeHost(AppConfig config, ICommandRunner commands, Http
 {
     readonly string key = config.ApiKey;
     public string? SelectedProfile { get; set; }
-    public string? OwnedProfile => ReadIdentity() is { } id && OwnedNativeProcess.Matches(id.Pid,id.StartTimeUtcTicks,Executable) ? id.Profile : null;
+    public string? OwnedProfile => ReadIdentity() is { } id && OwnedNativeProcess.Matches(id.Pid,id.StartTimeUtcTicks,ServerFor(id.Profile)) ? id.Profile : null;
     ModelProfile? Profile => SelectedProfile is null ? null : config.Profiles[SelectedProfile];
     int? codingContext;
     public int CodingContext => SelectedProfile is null && Loaded() is { } loaded ? loaded.Context : codingContext ?? Choice.Context;
     public async Task<object> Fingerprint(string name, CancellationToken ct)
     {
-        if (ReadIdentity() is { } id && OwnedNativeProcess.Matches(id.Pid,id.StartTimeUtcTicks,Executable) && id.Profile == name && id.Fingerprint is { } fingerprint) return fingerprint;
-        return await ProfileFingerprint.Read(name, config.Profiles[name], Executable, LogPath, ct);
+        if (ReadIdentity() is { } id && OwnedNativeProcess.Matches(id.Pid,id.StartTimeUtcTicks,ServerFor(id.Profile)) && id.Profile == name && id.Fingerprint is { } fingerprint) return fingerprint;
+        return await ProfileFingerprint.Read(name, config.Profiles[name], ServerFor(name), LogPath, ct);
     }
-    public string Executable => Path.GetFullPath(config.LlamaServer);
+    public string Executable => ServerFor(SelectedProfile);
+    // A profile may bring its own llama.cpp build. Ownership is always checked against the build the recorded
+    // process was launched for, so a pending switch to another profile never orphans or mis-adopts it.
+    string ServerFor(string? profile) => profile is not null && config.Profiles.TryGetValue(profile, out var p) ? p.Server(config.LlamaServer) : Path.GetFullPath(config.LlamaServer);
     public LaunchChoice Choice { get; set; } = LaunchChoice.Default;
     // Called with the allocated context after each verified load (the tray keeps OpenCode's limit in step).
     public Action<int>? ContextLoaded { get; set; }
@@ -52,20 +55,24 @@ internal sealed class NativeHost(AppConfig config, ICommandRunner commands, Http
         return await reader.ReadToEndAsync(ct);
     }
     public static void ValidateResidency(string log) => ValidateProfileResidency(log, true);
-    internal static void ValidateProfileResidency(string log, bool mtp)
+    // hostWeightsMiB: model weights a profile declares in host memory (ModelProfile.HostWeightsMiB); any more fails.
+    internal static void ValidateProfileResidency(string log, bool mtp, int hostWeightsMiB = 0)
     {
         // The vision projector loads after the language model's context is created and logs its own buffers;
         // the CPU-weights check applies to the language-model load section only.
         int contextStart=log.IndexOf("llama_context:",StringComparison.Ordinal);
         string modelSection=contextStart>=0 ? log[..contextStart] : log;
-        if(!Regex.IsMatch(log,@"offloaded (\d+)/\1 layers to GPU") || !log.Contains("CUDA0 model buffer size") || Regex.IsMatch(modelSection,@"(?m)(?:CPU\w*|CUDA_Host)\s+model buffer size") || Regex.Matches(log,@"CUDA0 KV buffer size").Count < (mtp ? 2 : 1) || Regex.IsMatch(log,@"(?:CPU\w*|CUDA_Host)\s+KV buffer size") || mtp && (!log.Contains("creating MTP draft context against the target model") || !log.Contains("adding speculative implementation 'draft-mtp'"))) throw new InvalidOperationException("Native GPU-only residency verification failed; CPU model weights or missing main/draft GPU KV evidence");
+        if(!Regex.IsMatch(log,@"offloaded (\d+)/\1 layers to GPU") || !log.Contains("CUDA0 model buffer size") || HostWeights(modelSection) > hostWeightsMiB || Regex.Matches(log,@"CUDA0 KV buffer size").Count < (mtp ? 2 : 1) || Regex.IsMatch(log,@"(?:CPU\w*|CUDA_Host)\s+KV buffer size") || mtp && (!log.Contains("creating MTP draft context against the target model") || !log.Contains("adding speculative implementation 'draft-mtp'"))) throw new InvalidOperationException("Native GPU-only residency verification failed; CPU model weights or missing main/draft GPU KV evidence");
     }
+    // Sum of the host (CPU or pinned) model buffers; a line without a readable size counts as unlimited, so it fails.
+    static double HostWeights(string modelSection) =>
+        Regex.Matches(modelSection,@"(?m)(?:CPU\w*|CUDA_Host)\s+model buffer size\s*=\s*([\d.]+)?").Sum(m => m.Groups[1].Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mib) ? mib : double.PositiveInfinity);
     public async Task VerifyResidency(ProbeResult probe,CancellationToken ct)
     {
         var identity=ReadIdentity();
         if(identity is null || !Valid(identity)) throw new InvalidOperationException("Native ownership lost before residency verification");
         if(probe.Detail!=$"context {identity.ContextTokens} tokens") throw new InvalidOperationException("Allocated context differs from requested native budget");
-        ValidateProfileResidency(await ReadLiveLog(LogPath,ct), Profile is null || Profile.Arguments.Any(a => a.Split(',').Contains("draft-mtp")));
+        ValidateProfileResidency(await ReadLiveLog(LogPath,ct), Profile is null || Profile.Arguments.Any(a => a.Split(',').Contains("draft-mtp")), Profile?.HostWeightsMiB ?? 0);
     }
     public async Task<IDisposable> AcquireLease(CancellationToken ct)
     {
@@ -89,7 +96,7 @@ internal sealed class NativeHost(AppConfig config, ICommandRunner commands, Http
     }
     // Polling establishes liveness only. Launch and termination still require the complete
     // PID + creation-time + executable identity, so a reused PID can never be terminated.
-    bool Valid(NativeIdentity identity) => string.Equals(Path.GetFullPath(identity.Executable),Executable,StringComparison.OrdinalIgnoreCase) && OwnedNativeProcess.Exists(identity.Pid);
+    bool Valid(NativeIdentity identity) => string.Equals(Path.GetFullPath(identity.Executable),ServerFor(identity.Profile),StringComparison.OrdinalIgnoreCase) && OwnedNativeProcess.Exists(identity.Pid);
     public Task<EngineState> Inspect(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -176,7 +183,7 @@ internal sealed class NativeHost(AppConfig config, ICommandRunner commands, Http
         {
             using var process=Process.GetProcessById(identity.Pid);
             // Recheck this handle, not just the PID, immediately before termination.
-            if(!OwnedNativeProcess.MatchesHandle(process,identity.StartTimeUtcTicks,Executable)) throw new InvalidOperationException("Process ownership changed; refusing Stop");
+            if(!OwnedNativeProcess.MatchesHandle(process,identity.StartTimeUtcTicks,ServerFor(identity.Profile))) throw new InvalidOperationException("Process ownership changed; refusing Stop");
             if(!process.HasExited) process.Kill();
             await process.WaitForExitAsync(ct);
         }
