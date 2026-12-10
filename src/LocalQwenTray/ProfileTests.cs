@@ -142,6 +142,20 @@ internal static class ProfileTests
                 catch (InvalidOperationException) { SelfTests.Check(label, true); }
             }
 
+            // A separate MTP head file, as Qwen4's: llama.cpp logs the draft file it loads, and that file is a second offloaded model.
+            const string headFile = @"C:\models\mtp-head.gguf";
+            string draftLog = "offloaded 41/41 layers to GPU\nCUDA0 model buffer size = 20901.29 MiB\nCPU_Mapped model buffer size = 13428.04 MiB\nllama_context: n_seq_max = 2\nCUDA0 KV buffer size = 1280.00 MiB\nCUDA0 KV buffer size = 320.00 MiB\n"
+                + $"common_speculative_init_result: loading draft model '{headFile}'\noffloaded 42/42 layers to GPU\nCUDA0 model buffer size = 1218.76 MiB\nllama_context: n_seq_max = 2\nCUDA0 KV buffer size = 128.00 MiB\nadding speculative implementation 'draft-mtp'";
+            NativeHost.ValidateProfileResidency(draftLog, true, qwen4.HostWeightsMiB, headFile);
+            SelfTests.Check("a separate MTP head file passes the residency check by its own load line", true);
+            foreach (var (label, log, head) in new[] { ("a separate head file must be the profile's own", draftLog, @"C:\models\other.gguf"),
+                ("a separate head file must be offloaded", draftLog.Replace("offloaded 42/42", "offloaded 40/42"), headFile),
+                ("the built-in head's draft context is still required without a head file", draftLog, (string?)null) })
+            {
+                try { NativeHost.ValidateProfileResidency(log, true, qwen4.HostWeightsMiB, head); SelfTests.Check(label, false); }
+                catch (InvalidOperationException) { SelfTests.Check(label, true); }
+            }
+
             // The fingerprint covers the profile's own build and its draft model file.
             var otherDir = Path.Combine(dir, "other-build");
             Directory.CreateDirectory(otherDir);

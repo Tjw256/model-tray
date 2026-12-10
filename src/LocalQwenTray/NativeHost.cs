@@ -56,13 +56,16 @@ internal sealed class NativeHost(AppConfig config, ICommandRunner commands, Http
     }
     public static void ValidateResidency(string log) => ValidateProfileResidency(log, true);
     // hostWeightsMiB: model weights a profile declares in host memory (ModelProfile.HostWeightsMiB); any more fails.
-    internal static void ValidateProfileResidency(string log, bool mtp, int hostWeightsMiB = 0)
+    // A profile with its own MTP head file (DraftModel) logs "loading draft model '<file>'" and loads that file as a second
+    // model, all of whose layers must be offloaded too; the built-in head logs the draft context against the target model.
+    internal static void ValidateProfileResidency(string log, bool mtp, int hostWeightsMiB = 0, string? draftModel = null)
     {
         // The vision projector loads after the language model's context is created and logs its own buffers;
         // the CPU-weights check applies to the language-model load section only.
         int contextStart=log.IndexOf("llama_context:",StringComparison.Ordinal);
         string modelSection=contextStart>=0 ? log[..contextStart] : log;
-        if(!Regex.IsMatch(log,@"offloaded (\d+)/\1 layers to GPU") || !log.Contains("CUDA0 model buffer size") || HostWeights(modelSection) > hostWeightsMiB || Regex.Matches(log,@"CUDA0 KV buffer size").Count < (mtp ? 2 : 1) || Regex.IsMatch(log,@"(?:CPU\w*|CUDA_Host)\s+KV buffer size") || mtp && (!log.Contains("creating MTP draft context against the target model") || !log.Contains("adding speculative implementation 'draft-mtp'"))) throw new InvalidOperationException("Native GPU-only residency verification failed; CPU model weights or missing main/draft GPU KV evidence");
+        if(!Regex.IsMatch(log,@"offloaded (\d+)/\1 layers to GPU") || !log.Contains("CUDA0 model buffer size") || HostWeights(modelSection) > hostWeightsMiB || Regex.Matches(log,@"CUDA0 KV buffer size").Count < (mtp ? 2 : 1) || Regex.IsMatch(log,@"(?:CPU\w*|CUDA_Host)\s+KV buffer size") || mtp && (!log.Contains(draftModel is null ? "creating MTP draft context against the target model" : $"loading draft model '{draftModel}'") || !log.Contains("adding speculative implementation 'draft-mtp'"))
+            || draftModel is not null && Regex.Matches(log,@"offloaded (\d+)/\1 layers to GPU").Count < 2) throw new InvalidOperationException("Native GPU-only residency verification failed; CPU model weights or missing main/draft GPU KV evidence");
     }
     // Sum of the host (CPU or pinned) model buffers; a line without a readable size counts as unlimited, so it fails.
     static double HostWeights(string modelSection) =>
@@ -72,7 +75,7 @@ internal sealed class NativeHost(AppConfig config, ICommandRunner commands, Http
         var identity=ReadIdentity();
         if(identity is null || !Valid(identity)) throw new InvalidOperationException("Native ownership lost before residency verification");
         if(probe.Detail!=$"context {identity.ContextTokens} tokens") throw new InvalidOperationException("Allocated context differs from requested native budget");
-        ValidateProfileResidency(await ReadLiveLog(LogPath,ct), Profile is null || Profile.Arguments.Any(a => a.Split(',').Contains("draft-mtp")), Profile?.HostWeightsMiB ?? 0);
+        ValidateProfileResidency(await ReadLiveLog(LogPath,ct), Profile is null || Profile.Arguments.Any(a => a.Split(',').Contains("draft-mtp")), Profile?.HostWeightsMiB ?? 0, Profile?.DraftModel);
         // A memory-mapped load leaves every page it read in the server's working set, 23 GB for Qwen4, though the GPU
         // holds all but the host weights. Trimming it once hands those pages back to the file cache, and the host
         // weights come back as requests read them (12.8 GB at most on two slots).
