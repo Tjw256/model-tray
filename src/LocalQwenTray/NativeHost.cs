@@ -73,7 +73,16 @@ internal sealed class NativeHost(AppConfig config, ICommandRunner commands, Http
         if(identity is null || !Valid(identity)) throw new InvalidOperationException("Native ownership lost before residency verification");
         if(probe.Detail!=$"context {identity.ContextTokens} tokens") throw new InvalidOperationException("Allocated context differs from requested native budget");
         ValidateProfileResidency(await ReadLiveLog(LogPath,ct), Profile is null || Profile.Arguments.Any(a => a.Split(',').Contains("draft-mtp")), Profile?.HostWeightsMiB ?? 0);
+        // A memory-mapped load leaves every page it read in the server's working set, 23 GB for Qwen4, though the GPU
+        // holds all but the host weights. Trimming it once hands those pages back to the file cache, and the host
+        // weights come back as requests read them (12.8 GB at most on two slots).
+        if (Profile is { HostWeightsMiB: > 0 })
+        {
+            using var process = Process.GetProcessById(identity.Pid);
+            if (OwnedNativeProcess.MatchesHandle(process, identity.StartTimeUtcTicks, ServerFor(identity.Profile))) EmptyWorkingSet(process.Handle);
+        }
     }
+    [System.Runtime.InteropServices.DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr process);
     public async Task<IDisposable> AcquireLease(CancellationToken ct)
     {
         Directory.CreateDirectory(StateDirectory);

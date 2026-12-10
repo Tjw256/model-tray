@@ -8,6 +8,8 @@ internal sealed class ModelProfile
     public string ModelFile { get; set; } = "";
     public string? Projector { get; set; }
     public string? ChatTemplate { get; set; }
+    // Each request's context window. Slots requests run at once, each in its own window, so the server gets
+    // ContextTokens x Slots.
     public int ContextTokens { get; set; } = 32768;
     public int Slots { get; set; } = 1;
     public int RequiredFreeMiB { get; set; } = 25000;
@@ -32,17 +34,18 @@ internal sealed class ModelProfile
         Arguments = ["-ngl", "999", "--load-mode", "none", "-t", "4", "-tb", "4", "-b", "512", "-ub", "512", "-fa", "on", "-ctk", "f16", "-ctv", "f16", "--spec-type", "draft-mtp", "--spec-draft-sampling", "probabilistic", "--no-host", "--spec-draft-n-max", "5", "--spec-draft-ngl", "999", "--spec-draft-threads", "4", "--spec-draft-threads-batch", "4", "--spec-draft-type-k", "f16", "--spec-draft-type-v", "f16", "-lv", "4", "--override-tensor", "token_embd.weight=CUDA0", "--reasoning-format", "deepseek", "--slots"]
     };
 
-    // Qwen4-35B-A3B (ggml-org Q4_K_M, 36.0 GB file) for Savannah-sized extraction at 32K. Not measured on the GPU yet:
-    // RequiredFreeMiB is the estimate in docs/model-profiles.md (20,901 MiB GPU weights, MTP head, vision projector,
-    // f16 KV for 10 attention layers, compute) plus the tray's 512 MiB headroom. Re-measure before relying on it.
-    // The model needs llama.cpp b12969 or newer; the tray's own build stays on the Qwen3.8 release.
+    // Qwen4-35B-A3B (ggml-org Q4_K_M, 36.0 GB file) for Savannah's extraction: two requests at once, each in a 32K
+    // window. Two slots extract 1.43x as fast as one with the same recall, and four drift facts into wrong categories
+    // (Savannah - Benchmarks, round 2). RequiredFreeMiB: the GPU peaked at 29,022 MiB in use with two slots, desktop
+    // included. The model needs llama.cpp b12969 or newer; the tray's own build stays on the Qwen3.8 release.
     public const string Qwen4Name = "qwen4-35b-a3b";
     public static ModelProfile Qwen4()
     {
         var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "models", "ggml-org", "Qwen4-35B-A3B-GGUF");
         return new()
         {
-            RequiredFreeMiB = 26000,
+            RequiredFreeMiB = 29000,
+            Slots = 2,
             HostWeightsMiB = 13500,   // per_layer_token_embd.weight is 13,428 MiB in this file
             LlamaServer = Path.Combine("llama-b12977-cuda13.5", "llama-server.exe"),
             ModelFile = Path.Combine(folder, "Qwen4-35B-A3B-Q4_K_M.gguf"),
@@ -52,7 +55,7 @@ internal sealed class ModelProfile
             // instead of held in RAM; an anchored token_embd override, because the pattern is a regex and an unanchored one
             // also matches per_layer_token_embd.weight and would put that table on the GPU; draft depth 3, which Qwen's
             // llama.cpp notes recommend for this model. The MTP head file carries its own token embeddings; they go to the GPU too.
-            Arguments = ["-ngl", "999", "--load-mode", "mmap", "--lazy-mode", "auto", "-t", "4", "-tb", "4", "-b", "512", "-ub", "512", "-fa", "on", "-ctk", "f16", "-ctv", "f16", "--spec-type", "draft-mtp", "--spec-draft-sampling", "probabilistic", "--no-host", "--spec-draft-n-max", "3", "--spec-draft-ngl", "999", "--spec-draft-threads", "4", "--spec-draft-threads-batch", "4", "--spec-draft-type-k", "f16", "--spec-draft-type-v", "f16", "-lv", "4", "--override-tensor", "^token_embd[.]weight$=CUDA0", "--spec-draft-override-tensor", "^token_embd[.]weight$=CUDA0", "--reasoning-format", "deepseek", "--slots"]
+            Arguments = ["-ngl", "999", "--load-mode", "mmap", "--lazy-mode", "auto", "-t", "8", "-tb", "8", "-b", "512", "-ub", "512", "-fa", "on", "-ctk", "f16", "-ctv", "f16", "--spec-type", "draft-mtp", "--spec-draft-sampling", "probabilistic", "--no-host", "--spec-draft-n-max", "3", "--spec-draft-ngl", "999", "--spec-draft-threads", "4", "--spec-draft-threads-batch", "4", "--spec-draft-type-k", "f16", "--spec-draft-type-v", "f16", "-lv", "4", "--override-tensor", "^token_embd[.]weight$=CUDA0", "--spec-draft-override-tensor", "^token_embd[.]weight$=CUDA0", "--reasoning-format", "deepseek", "--slots"]
         };
     }
 
@@ -73,7 +76,7 @@ internal sealed class ModelProfile
     }
 
     public string[] BuildArguments(string name, string log) =>
-        ["-m", Path.GetFullPath(ModelFile), "--fit", "off", "-c", ContextTokens.ToString(), "-np", Slots.ToString(),
+        ["-m", Path.GetFullPath(ModelFile), "--fit", "off", "-c", (ContextTokens * Slots).ToString(), "-np", Slots.ToString(),
          ..(Projector is null ? Array.Empty<string>() : ["--mmproj", Path.GetFullPath(Projector)]),
          ..(DraftModel is null ? Array.Empty<string>() : ["--spec-draft-model", Path.GetFullPath(DraftModel)]),
          ..Arguments, "--host", "127.0.0.1", "--port", Policy.BackendPort.ToString(), "--alias", name, "--jinja",

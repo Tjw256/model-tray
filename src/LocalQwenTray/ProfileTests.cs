@@ -109,8 +109,8 @@ internal static class ProfileTests
             var q4 = qwen4.BuildArguments(ModelProfile.Qwen4Name, "engine.log");
             string Q4(string flag) => q4[Array.IndexOf(q4, flag) + 1];
             var embdPattern = Q4("--override-tensor").Split('=')[0];
-            SelfTests.Check("Qwen4 profile: 32K, one slot, projector, MTP head file, f16 KV, MTP3, mmap with lazy n-gram table",
-                Q4("-c") == "32768" && Q4("-np") == "1" && Q4("--mmproj").EndsWith("mmproj-Qwen4-35B-A3B-BF16.gguf") && Q4("--spec-draft-model").EndsWith("mtp-Qwen4-35B-A3B-Q4_K_M.gguf")
+            SelfTests.Check("Qwen4 profile: two slots of 32K each, projector, MTP head file, f16 KV, MTP3, mmap with lazy n-gram table",
+                Q4("-c") == "65536" && Q4("-np") == "2" && Q4("--mmproj").EndsWith("mmproj-Qwen4-35B-A3B-BF16.gguf") && Q4("--spec-draft-model").EndsWith("mtp-Qwen4-35B-A3B-Q4_K_M.gguf")
                 && Q4("-ctk") == "f16" && Q4("-ctv") == "f16" && Q4("--spec-type") == "draft-mtp" && Q4("--spec-draft-n-max") == "3" && Q4("--load-mode") == "mmap" && Q4("--lazy-mode") == "auto"
                 && Q4("--spec-draft-override-tensor") == Q4("--override-tensor") && Q4("--fit") == "off" && q4.Contains("--jinja") && !q4.Contains("--chat-template-file"));
             SelfTests.Check("Qwen4 token_embd override cannot catch the n-gram table (llama.cpp matches it as a regex)",

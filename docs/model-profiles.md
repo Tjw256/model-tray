@@ -69,17 +69,19 @@ needs its own quality run first.
 
 ## Qwen4-35B-A3B profile
 
-`model: "qwen4-35b-a3b"` loads Qwen4-35B-A3B for extraction tests next to Savannah's
-Qwen3.8 profile. The tray default and `savannah-extraction` stay on Qwen3.8. It is
-not measured on the GPU yet: speed, quality and the VRAM floor are still to be checked.
+`model: "qwen4-35b-a3b"` loads Qwen4-35B-A3B for Savannah's extraction, two requests at
+once. The tray default and `savannah-extraction` stay on Qwen3.8. On Savannah's extraction
+benchmark two slots ran 1.43 times as fast as one with the same recall; four slots moved
+facts into wrong categories.
 
 | | |
 |---|---|
 | Files | ggml-org `Qwen4-35B-A3B-Q4_K_M.gguf`, `mmproj-Qwen4-35B-A3B-BF16.gguf` and the MTP head `mtp-Qwen4-35B-A3B-Q4_K_M.gguf`, in `%USERPROFILE%\models\ggml-org\Qwen4-35B-A3B-GGUF` |
 | llama.cpp | b12969 or newer (Qwen4 support, llama.cpp #33626). The profile uses b12977 from `llama-b12977-cuda13.5\llama-server.exe` beside the tray's own build folder; the tray's build is unchanged |
-| Launch | 32768 context, one slot, f16 K/V for target and draft, `draft-mtp` depth 3 with the separate MTP head, Flash Attention, all layers on the GPU, `--load-mode mmap --lazy-mode auto`, the GGUF's embedded template |
+| Launch | Two slots of 32768 context each (`-c 65536 -np 2`), f16 K/V for target and draft, `draft-mtp` depth 3 with the separate MTP head, Flash Attention, all layers on the GPU, `--load-mode mmap --lazy-mode auto`, the GGUF's embedded template |
 | Host memory | The 13,428 MiB per-layer n-gram table (`per_layer_token_embd.weight`) stays in the memory-mapped file and is read on demand. `HostWeightsMiB` 13,500 lets the residency check accept it and nothing more |
-| Free VRAM needed | 26,000 MiB (estimate below, plus the 512 MiB headroom) |
+| Free VRAM needed | 29,000 MiB: the GPU peaked at 29,022 MiB in use with two slots, desktop included |
+| Host memory after load | The tray trims the server's working set once the load is verified; a memory-mapped load otherwise keeps every page it read, about 23 GB |
 
 The token-embedding override is anchored (`^token_embd[.]weight$`). llama.cpp matches
 override patterns as regular expressions, so the unanchored Qwen3.8 pattern would also
@@ -90,26 +92,20 @@ Thinking is set with `chat_template_kwargs.reasoning_effort`: `off`, `low`, `hig
 (the template's default) or `xhigh`. `enable_thinking: false` equals `off`. The template
 rejects `medium`, and `enable_thinking: true` together with `reasoning_effort: "off"`.
 
-### Estimated VRAM at 32K (not measured)
+### Measured VRAM
 
-| Part | MiB |
-|---|---:|
-| Weights on the GPU: 40 layers, output and token embeddings, without the n-gram table | 20,901 |
-| MTP head, Q4_K_M | 1,229 |
-| Vision projector, BF16 | 861 |
-| K/V, f16: 10 attention layers x 2 KV heads x 256 dims x (K+V) x 2 bytes = 20 KiB per token | 640 |
-| Sparse-attention indexer keys (upper bound) and MTP draft K/V | 144 |
-| Gated DeltaNet recurrent state, 30 layers | 70 |
-| Compute buffers, CUDA context, vision encoder | 1,600 |
-| Total engine | 25,445 |
-| Plus the tray's headroom | 25,957 |
+With the desktop's own use included, the GPU held 26,731 MiB with one slot loaded and
+28,737 MiB with two, and peaked at 29,022 MiB while two extractions ran.
 
 ## Future models
 
 Add entries to `Profiles` in the private `config.json`, then restart the tray.
 Each entry has `ModelFile`, optional `Projector`, `DraftModel`, `ChatTemplate` and
 `LlamaServer`, `ContextTokens`, `Slots`, `RequiredFreeMiB`, `HostWeightsMiB` and an
-`Arguments` string array. Paths should be absolute, except that a relative
+`Arguments` string array. `ContextTokens` is each request's window: the server gets
+`ContextTokens x Slots` and gives every slot its own window, which `/v1/models` reports
+as `n_ctx` with the profile's `slots`. A profile must not add `--kv-unified`, which would
+make the slots share one window. Paths should be absolute, except that a relative
 `LlamaServer` is resolved next to the folder holding the tray's own llama.cpp build.
 `Arguments` specifies model-specific KV, speculation, placement, batching and template
 options. `ModelProfile.Savannah()` and `ModelProfile.Qwen4()` in `Profiles.cs` are

@@ -199,7 +199,12 @@ internal static class GatewayTests
         await profileGateway.StartAsync();
         using var profileClient = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{profilePort}"), Timeout = TimeSpan.FromSeconds(10) };
         using (var listing = await profileClient.SendAsync(Req(HttpMethod.Get, "/v1/models")))
-            SelfTests.Check("profile listing advertises extraction and default without loading", (await listing.Content.ReadAsStringAsync()).Contains("savannah-extraction") && profileHost.UpCalls == 0);
+        {
+            var listed = await listing.Content.ReadAsStringAsync();
+            SelfTests.Check("profile listing advertises extraction and default without loading", listed.Contains("savannah-extraction") && profileHost.UpCalls == 0);
+            SelfTests.Check("profile listing gives each profile's request window and slots", listed.Contains("{\"id\":\"savannah-extraction\",\"object\":\"model\",\"owned_by\":\"llamacpp\",\"meta\":{\"n_ctx\":32768,\"slots\":1}}")
+                && listed.Contains("{\"id\":\"qwen4-35b-a3b\",\"object\":\"model\",\"owned_by\":\"llamacpp\",\"meta\":{\"n_ctx\":32768,\"slots\":2}}"));
+        }
         using (var status = await profileClient.SendAsync(Req(HttpMethod.Get, "/v1/status")))
             SelfTests.Check("status polls never load a model", (await status.Content.ReadAsStringAsync()).Contains("\"loaded_profile\":null") && profileHost.UpCalls == 0);
         using (var unauthorized = await profileClient.SendAsync(Req(HttpMethod.Get, "/v1/status", auth: false)))
